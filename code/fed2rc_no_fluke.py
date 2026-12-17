@@ -35,10 +35,14 @@ parser.add_argument('--temporal-chunks', default=1,
                     help="Convolution output partitions: 1 (original), 2, 4, N, or auto")
 parser.add_argument('--lambda-solver', choices=['lu', 'two_stage'], default='lu',
                     help='Optional PLASMA two-stage lambda search (native engine only)')
+parser.add_argument('--alpha-candidates', type=int, default=100,
+                    help='Number of log-spaced candidates in both the local and global ridge searches')
 parser.add_argument('--blas-threads', type=int, default=1,
                     help='BLAS threads for local RidgeClassifierCV, Gram products '
                          'and the final solve (default: 1)')
 args = parser.parse_args()
+if args.alpha_candidates < 1:
+    parser.error('--alpha-candidates must be positive')
 if args.blas_threads < 1:
     parser.error('--blas-threads must be positive')
 if args.engine != 'parallel' and args.lambda_solver != 'lu':
@@ -67,12 +71,13 @@ else:
     if args.lambda_solver == 'two_stage':
         select_lambda = partial(select_lambda, solver='two_stage')
 
-def main(*, blas_threads=1):
+def main(*, blas_threads=1, alpha_candidates=100):
     # Imported here because tests/test_openmp.py executes main() on its own.
     from contextlib import nullcontext
     from time import perf_counter
     from threadpoolctl import ThreadpoolController
 
+    alpha_grid = np.logspace(-3, 0, alpha_candidates)
     blas_phase = nullcontext
     if blas_threads > 1:
         # This driver executes these phases sequentially. Changing a BLAS
@@ -120,6 +125,8 @@ def main(*, blas_threads=1):
                 run_name = f"VAL_{ds_name}_{n_kernels}KERNELS_{n_clients}CLIENTS_{args.engine.upper()}"
             else:
                 run_name = f"{ds_name}_{n_kernels}KERNELS_{n_clients}CLIENTS_{args.engine.upper()}"
+            if alpha_candidates != 100:
+                run_name += f"_{alpha_candidates}ALPHAS"
             tags = ["Fed2RC"]
             if run_name in run_names:
                 print(f"Experiment {run_name} already executed.")
@@ -178,7 +185,7 @@ def main(*, blas_threads=1):
                     client_seeds = dict_seeds[client_id]
                     x_trans = transform_seeds(x_train, client_seeds, ts_length)
                     with blas_phase():
-                        model = RidgeClassifierCV(alphas=np.logspace(-3,0,100)).fit(x_trans, y_train)
+                        model = RidgeClassifierCV(alphas=alpha_grid).fit(x_trans, y_train)
                     w = np.atleast_2d(model.coef_)[0]
                     train_acc = model.score(x_trans, y_train)
                     train_accuracies = np.concatenate([train_accuracies, [train_acc]])
@@ -251,7 +258,7 @@ def main(*, blas_threads=1):
                     A_global if args.validation else A_minus_client,
                     b_global if args.validation else b_minus_client,
                     x_trans, y_val if args.validation else y_train,
-                    np.logspace(-3, 0, 100),
+                    alpha_grid,
                 )
                 local_best_lambdas = np.concatenate([local_best_lambdas, [tmp_lambda * best_accuracy]])
                 local_best_accs = np.concatenate([local_best_accs, [best_accuracy]])
@@ -288,4 +295,4 @@ def main(*, blas_threads=1):
         wandb.finish()
 
 if __name__ == '__main__':
-    main(blas_threads=args.blas_threads)
+    main(blas_threads=args.blas_threads, alpha_candidates=args.alpha_candidates)
