@@ -6,6 +6,7 @@ OpenBLAS/LAPACKE and Python development headers. Dependencies stay in build/.
 import argparse
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -98,13 +99,14 @@ def main():
          "-o", base / "bridge.o"])
     suffix = sysconfig.get_config_var("EXT_SUFFIX")
     dest = ROOT / "code" / ("_fed2rc_twostage" + suffix)
+    blas_libraries = shlex.split(os.environ.get(
+        "FED2RC_BLAS_LIBRARIES", "openblas" if mac else "openblas lapacke"
+    ))
     link = [f"-L{install}/lib", f"-L{blas}/lib", f"-L{omp}/lib",
             f"-Wl,-rpath,{install}/lib", f"-Wl,-rpath,{blas}/lib", f"-Wl,-rpath,{omp}/lib",
-            "-lplasma", "-lplasma_core_blas", "-lopenblas"]
+            "-lplasma", "-lplasma_core_blas", *(f"-l{lib}" for lib in blas_libraries)]
     if mac:
         link += ["-lomp", "-undefined", "dynamic_lookup"]
-    else:
-        link += ["-llapacke"]
     run([cxx, *common, "-std=c++17", "-fPIC", "-shared", "-Inative",
          ROOT / "native/twostage_bindings.cpp", base / "bridge.o", *link, "-o", dest])
     print(f"Built {dest}\nPLASMA revision: {REVISION}\nBuild log: {log}")
