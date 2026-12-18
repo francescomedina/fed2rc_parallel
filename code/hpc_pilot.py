@@ -85,13 +85,36 @@ def run_case(phase, case, *, output, deadline):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true", help="Print pilot cases without Slurm")
+    parser.add_argument("--resume-from", type=Path, action="append", default=[], metavar="CSV",
+                        help="Skip successful cases recorded by an earlier job. Repeat for multiple CSVs.")
     args = parser.parse_args()
     packed = [(ds, k, a, t) for k, a, ds, t in itertools.product(
         (10000, 1000, 100), (1000, 500, 100), DATASETS, THREADS)]
     isolated = [("ElectricDevices", 10000, 1000, t) for t in THREADS]
     phases = (("smoke", 1, [SMOKE]), ("packed", 4, packed), ("isolated", 1, isolated))
+    completed = set()
+    for path in args.resume_from:
+        try:
+            with path.open(newline="") as handle:
+                rows = csv.DictReader(handle)
+                if rows.fieldnames != list(CSV_FIELDS):
+                    parser.error(f"not a pilot measurements CSV: {path}")
+                for row in rows:
+                    if row["returncode"] == "0" and row["seed"] == "1":
+                        completed.add((row["phase"], row["dataset"], int(row["kernels"]),
+                                       int(row["alpha_candidates"]), int(row["threads"])))
+        except (OSError, ValueError) as exc:
+            parser.error(f"cannot read pilot measurements from {path}: {exc}")
+    planned = []
+    for phase, workers, cases in phases:
+        pending = [case for case in cases if (phase, *case) not in completed]
+        if args.resume_from:
+            print(f"{phase}: reusing {len(cases) - len(pending)} successful measurements", flush=True)
+        if pending:
+            planned.append((phase, workers, pending))
+
     if args.dry_run:
-        for phase, workers, cases in phases:
+        for phase, workers, cases in planned:
             print(f"{phase}: {len(cases)} cases, up to {workers} concurrent")
             for dataset, kernels, alphas, threads in cases:
                 print(f"  {dataset} kernels={kernels} alpha_candidates={alphas} threads={threads}")
@@ -123,7 +146,7 @@ def main():
         writer = csv.writer(handle)
         writer.writerow(CSV_FIELDS)
         handle.flush()
-        for phase, workers, cases in phases:
+        for phase, workers, cases in planned:
             measure = partial(run_case, phase, output=output, deadline=deadline)
             failures, skipped = 0, 0
             with ThreadPoolExecutor(max_workers=workers) as pool:

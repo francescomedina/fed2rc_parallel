@@ -214,6 +214,7 @@ UCRArchive_2018/
 marimo/_static/
 marimo/_lsp/
 __marimo__/
+results/
 
 # Streamlit
 .streamlit/secrets.toml
