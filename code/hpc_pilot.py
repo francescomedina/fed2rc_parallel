@@ -5,6 +5,8 @@ import csv
 import itertools
 import os
 from pathlib import Path
+import resource
+import runpy
 import shutil
 import subprocess
 import sys
@@ -24,7 +26,19 @@ CSV_FIELDS = (
 )
 
 
-def run_case(phase, case, *, output, gnu_time, deadline):
+def measure_process():
+    sys.argv = sys.argv[2:]
+    start = perf_counter()
+    try:
+        runpy.run_path(sys.argv[0], run_name="__main__")
+    finally:
+        rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        if sys.platform == "darwin":
+            rss //= 1024
+        print(f"FED2RC_TIME,{perf_counter() - start:.3f},{rss}", file=sys.stderr, flush=True)
+
+
+def run_case(phase, case, *, output, deadline):
     remaining = deadline - time()
     if remaining < 120:
         return None
@@ -42,8 +56,7 @@ def run_case(phase, case, *, output, gnu_time, deadline):
         "srun", "--nodes=1", "--ntasks=1", "--exact", "--cpus-per-task=8",
         "--threads-per-core=1", "--cpu-bind=verbose,threads", "--mem=24G",
         f"--time={int(remaining // 60)}",
-        gnu_time, "-f", "FED2RC_TIME,%e,%M",
-        sys.executable, "-u", "fed2rc_no_fluke.py", "--debug",
+        sys.executable, "-u", "hpc_pilot.py", "--measure", "fed2rc_no_fluke.py", "--debug",
         "--engine", "parallel", "--lambda-solver", "two_stage", "--blas-threads", "1",
         "--clients", "4", "--rounds", "100", "--datasets", dataset,
         "--experiment-seeds", "1", "--kernels", str(kernels),
@@ -90,14 +103,6 @@ def main():
         parser.error("submit broadwell_pilot.sbatch for one Slurm node")
     if not shutil.which("srun"):
         parser.error("srun is required")
-    gnu_time = shutil.which("gtime") or "/usr/bin/time"
-    try:
-        timing_version = subprocess.run([gnu_time, "--version"], capture_output=True, check=True)
-    except (OSError, subprocess.CalledProcessError):
-        parser.error("GNU time is required on the compute node")
-    if b"GNU" not in timing_version.stdout:
-        parser.error("GNU time is required on the compute node")
-
     archive = ROOT / "UCRArchive_2018"
     required = (archive / dataset / f"{dataset}_{split}.tsv"
                 for dataset, split in itertools.product(DATASETS, ("TRAIN", "TEST")))
@@ -119,7 +124,7 @@ def main():
         writer.writerow(CSV_FIELDS)
         handle.flush()
         for phase, workers, cases in phases:
-            measure = partial(run_case, phase, output=output, gnu_time=gnu_time, deadline=deadline)
+            measure = partial(run_case, phase, output=output, deadline=deadline)
             failures, skipped = 0, 0
             with ThreadPoolExecutor(max_workers=workers) as pool:
                 for future in as_completed([pool.submit(measure, case) for case in cases]):
@@ -140,4 +145,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    if sys.argv[1:2] == ["--measure"]:
+        measure_process()
+    else:
+        sys.exit(main())
